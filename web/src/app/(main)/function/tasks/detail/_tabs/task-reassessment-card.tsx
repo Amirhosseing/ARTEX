@@ -111,9 +111,9 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
             </div>
             {plan.items.length > 0 ? (
               <div className="flex flex-col gap-1.5">
-                {plan.items.map((item, index) => (
+                {plan.items.map((item) => (
                   <ItemRow
-                    key={`${item.action}-${item.surface}-${item.risk_area ?? ""}-${item.actor ?? ""}-${index}`}
+                    key={`${item.action}-${item.asset_id ?? ""}-${item.surface}-${item.risk_area ?? ""}-${item.actor ?? ""}-${item.vector ?? ""}-${item.previous_state ?? ""}`}
                     item={item}
                   />
                 ))}

@@ -109,7 +109,7 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if hintCreated {
-			t.NotifyHint("human", []string{hint})
+			t.NotifyHint(db.ReassessmentHintOrigin, []string{hint})
 		}
 		if goalCreated && goalText != "" {
 			t.NotifyGoal([]string{goalText})

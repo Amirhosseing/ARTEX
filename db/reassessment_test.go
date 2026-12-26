@@ -384,6 +384,74 @@ VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, removedAssetless)
 	}
 }
 
+func TestReassessmentScopeMatcherResetAndAppPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment empty scope guard", "empty scope excludes asset-less cells; app scope admits android surfaces", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "web_api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-empty-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "temporary scope"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM task_scope WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	emptySurface := "https://legacy." + root + "/admin/Console"
+	if _, err := d.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state)
+VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, emptySurface); err != nil {
+		t.Fatal(err)
+	}
+	emptyPlan, err := as.RequestReassessment(task.ID, "no scope", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyPlan.Items) != 0 {
+		t.Fatalf("empty scope selected asset-less cells: %+v", emptyPlan.Items)
+	}
+	var emptyState string
+	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, emptySurface).Scan(&emptyState); err != nil {
+		t.Fatal(err)
+	}
+	if emptyState != FrontierStateVerifiedClean {
+		t.Fatalf("empty scope reopened cell to %q, want %q", emptyState, FrontierStateVerifiedClean)
+	}
+
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "app scope"); err != nil {
+		t.Fatal(err)
+	}
+	appSurface := "android:com.example.lab/.MainActivity"
+	if _, err := d.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state)
+VALUES ($1,$2,'exported_component','app:external','activity','verified_clean')`, task.ID, appSurface); err != nil {
+		t.Fatal(err)
+	}
+	appPlan, err := as.RequestReassessment(task.ID, "app scope", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundApp := false
+	for _, item := range appPlan.Items {
+		if item.Surface == appSurface && item.Action == ReassessmentReopenCell {
+			foundApp = true
+		}
+	}
+	if !foundApp {
+		t.Fatalf("app scope did not select android cell: %+v", appPlan.Items)
+	}
+}
+
 func TestDeliverReassessmentHintIdempotentAndGoalPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -571,5 +639,87 @@ func TestRequestReassessmentKeepsOmittedNewAssetSelectablePG(t *testing.T) {
 	}
 	if !foundOmitted {
 		t.Fatalf("previously omitted new assets were not selectable after baseline advanced: first=%+v third=%+v", first, third)
+	}
+}
+
+func TestRequestReassessmentCarriedNewAssetReopensCellsPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment carried new cell", "omitted new endpoint cells reopen after baseline advance", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "web_api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-carry-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	host := "api." + root
+	loginSurface := "https://" + host + "/auth/login"
+	healthSurface := "https://" + host + "/health"
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: loginSurface, Method: "GET", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	healthID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: healthSurface, Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='verified_clean' WHERE task_id=$1 AND surface=$2`, task.ID, healthSurface); err != nil {
+		t.Fatal(err)
+	}
+	first, err := as.RequestReassessment(task.ID, "operator", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omitted := false
+	for _, id := range first.OmittedNewAssetIDs {
+		if id == healthID {
+			omitted = true
+		}
+	}
+	if !omitted {
+		t.Fatalf("first plan did not record health asset %d as omitted: %+v", healthID, first)
+	}
+	anchors := make([]int64, 0, len(first.Items))
+	for _, item := range first.Items {
+		if item.AssetID > 0 {
+			anchors = append(anchors, item.AssetID)
+		}
+	}
+	if _, _, _, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED carried test", anchors, "Reassess selected targets", first.RequestedAt); err != nil {
+		t.Fatal(err)
+	}
+	second, err := as.RequestReassessment(task.ID, "operator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCell := false
+	for _, item := range second.Items {
+		if item.Action == ReassessmentReopenCell && item.Surface == healthSurface && item.AssetID == healthID && item.New {
+			foundCell = true
+		}
+	}
+	if !foundCell {
+		t.Fatalf("carried new asset cells did not reopen: first=%+v second=%+v", first, second)
+	}
+	var reopened int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1 AND surface=$2 AND state='untested'`, task.ID, healthSurface).Scan(&reopened); err != nil {
+		t.Fatal(err)
+	}
+	if reopened == 0 {
+		t.Fatalf("no carried new cell was reopened for %s", healthSurface)
 	}
 }

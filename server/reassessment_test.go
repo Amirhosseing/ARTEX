@@ -117,7 +117,7 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 		t.Fatalf("plan missing new endpoint %q: %+v", endpoint, plan.Items)
 	}
 	node, err := created.Store.GetNode(plan.HintID)
-	if err != nil || node == nil || node.Kind != db.KindHint || node.Origin != "human" {
+	if err != nil || node == nil || node.Kind != db.KindHint || node.Origin != db.ReassessmentHintOrigin {
 		t.Fatalf("hint node = %+v err=%v", node, err)
 	}
 	if !strings.Contains(string(node.Payload), "REASSESSMENT REQUESTED") || !strings.Contains(string(node.Payload), endpoint) {

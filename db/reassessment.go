@@ -34,6 +34,10 @@ const (
 	// ReassessmentReopenCell is a completed coverage cell reopened for a fresh
 	// result through the normal record_coverage flow.
 	ReassessmentReopenCell = "reopen_cell"
+	// ReassessmentHintOrigin identifies the planner hint/trigger written by a
+	// reassessment request. It is deliberately not "human": the hint carries
+	// target-derived text, so planner renderers must frame it as untrusted data.
+	ReassessmentHintOrigin = "reassessment"
 )
 
 var (
@@ -183,7 +187,7 @@ func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors 
 		}
 		var hintID int64
 		if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-VALUES ($1, $2, $3, 0, 'active', 'human') RETURNING id`, expID, KindHint, string(payload)).Scan(&hintID); err != nil {
+VALUES ($1, $2, $3, 0, 'active', $4) RETURNING id`, expID, KindHint, string(payload), ReassessmentHintOrigin).Scan(&hintID); err != nil {
 			return nil, false, false, err
 		}
 		for _, assetID := range clean {
@@ -395,15 +399,13 @@ func assetTypeForSurface(surface, assetType string) string {
 }
 
 type reassessmentScopeMatcher struct {
+	hasScopeRows   bool
 	domains        []string
 	exactHosts     []string
 	nets           []*net.IPNet
 	keywords       []string
 	companyDomains []string
-}
-
-func (m *reassessmentScopeMatcher) empty() bool {
-	return m == nil || (len(m.domains) == 0 && len(m.exactHosts) == 0 && len(m.nets) == 0 && len(m.keywords) == 0 && len(m.companyDomains) == 0)
+	apps           []string
 }
 
 func hostFromReassessmentSurface(surface string) string {
@@ -434,8 +436,18 @@ func domainMatchesScope(host, scope string) bool {
 }
 
 func (m *reassessmentScopeMatcher) allowsSurface(surface string) bool {
-	if m.empty() {
-		return true
+	if m == nil || !m.hasScopeRows {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(surface))
+	if low == "" {
+		return false
+	}
+	for _, pkg := range m.apps {
+		base := "android:" + pkg
+		if low == base || strings.HasPrefix(low, base+"/") {
+			return true
+		}
 	}
 	host := hostFromReassessmentSurface(surface)
 	if host == "" {
@@ -463,7 +475,6 @@ func (m *reassessmentScopeMatcher) allowsSurface(surface string) bool {
 			}
 		}
 	}
-	low := strings.ToLower(surface)
 	for _, k := range m.keywords {
 		if k != "" && strings.Contains(low, k) {
 			return true
@@ -488,6 +499,7 @@ FROM scope_rows ts`, taskID, expID)
 			rows.Close()
 			return nil, err
 		}
+		m.hasScopeRows = true
 		switch kind {
 		case "root_domain", "subdomain":
 			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
@@ -510,6 +522,10 @@ FROM scope_rows ts`, taskID, expID)
 		case "icp", "keyword":
 			if v := strings.ToLower(strings.TrimSpace(value)); v != "" {
 				m.keywords = append(m.keywords, v)
+			}
+		case "app":
+			if p, err := NormalizeAndroidPackage(value); err == nil {
+				m.apps = append(m.apps, p)
 			}
 		case "company":
 			if companyID > 0 {
@@ -675,7 +691,7 @@ LIMIT $4`, taskID, expID, baseline, maxReassessmentScan, omittedNewList)
 	crows, err := tx.Query(`WITH `+covTargetCTE+`
 SELECT f.id, f.surface, f.risk_area, COALESCE(f.actor,''), COALESCE(f.vector,''), f.state,
        COALESCE(f.asset_id,0), COALESCE(a.type,''), COALESCE(a.url,''), COALESCE(a.domain,''),
-       (a.id IS NOT NULL AND (COALESCE(a.created_at, to_timestamp(0)) > $3 OR EXISTS (
+       (a.id IS NOT NULL AND (a.id = ANY($5::bigint[]) OR COALESCE(a.created_at, to_timestamp(0)) > $3 OR EXISTS (
           SELECT 1 FROM task_asset_links l
           WHERE l.task_id=$1 AND l.asset_id=a.id AND l.created_at > $3
        ))) AS is_new
@@ -684,7 +700,7 @@ LEFT JOIN assets a ON a.id=f.asset_id
 WHERE f.task_id=$1 AND f.state IN ('verified_clean','vulnerable') AND NOT f.requires_device
   AND (f.asset_id IS NULL OR f.asset_id IN (SELECT id FROM target))
 ORDER BY f.updated_at ASC, f.id
-LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
+LIMIT $4`, taskID, expID, baseline, maxReassessmentScan, omittedNewList)
 	if err != nil {
 		return nil, err
 	}
