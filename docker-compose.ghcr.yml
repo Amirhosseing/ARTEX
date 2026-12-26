@@ -32,6 +32,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
+      # Same as docker-compose.yml: password (SCRAM) for every TCP
+      # connection from another container, so the agent executor cannot
+      # reach PostgreSQL without it. Applied when the database is first
+      # initialised (a new pgdata volume).
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Smooth background checkpoints under sustained traffic capture: a longer
