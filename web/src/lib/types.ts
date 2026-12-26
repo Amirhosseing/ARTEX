@@ -412,6 +412,7 @@ export interface ReassessmentPlan {
   omitted: number;
   hint_id?: number;
   goal_id?: number;
+  omitted_new_asset_ids?: number[];
   items: ReassessmentItem[];
 }
 
