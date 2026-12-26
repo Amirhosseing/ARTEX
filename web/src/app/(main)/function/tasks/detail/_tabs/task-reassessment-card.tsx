@@ -13,6 +13,8 @@ import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type { ReassessmentItem, ReassessmentPlan } from "@/lib/types";
 
+import { createReassessmentCoordinator } from "../_state/task-reassessment";
+
 function itemActionLabel(item: ReassessmentItem): string {
   return item.action === "reopen_cell" ? t("Reopened cell") : t("Target asset");
 }
@@ -54,52 +56,20 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
   const [plan, setPlan] = React.useState<ReassessmentPlan | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState("");
-  const taskIdRef = React.useRef(taskId);
-  const requestGen = React.useRef(0);
-  const mutationGen = React.useRef(0);
-  taskIdRef.current = taskId;
+  const [coordinator] = React.useState(() => createReassessmentCoordinator({ setPlan, setBusy, setErr }));
 
-  const load = React.useCallback(() => {
-    const gen = requestGen.current;
-    return api
-      .taskReassessment(taskId)
-      .then((next) => {
-        if (taskIdRef.current === taskId && requestGen.current === gen) setPlan(next);
-      })
-      .catch(() => {
-        // Degrade gracefully: an unavailable asset store or transient failure
-        // leaves the card empty until the next poll or manual request.
-      });
-  }, [taskId]);
+  const load = React.useCallback(
+    () => coordinator.load(taskId, () => api.taskReassessment(taskId)),
+    [coordinator, taskId],
+  );
 
   React.useEffect(() => {
-    requestGen.current += 1;
-    mutationGen.current += 1;
-    setPlan(null);
-    setBusy(false);
-    setErr("");
+    coordinator.beginTask(taskId);
     void load();
     return setVisibleInterval(load, 15000);
-  }, [load]);
+  }, [coordinator, load, taskId]);
 
-  const request = async () => {
-    const mutation = ++mutationGen.current;
-    requestGen.current += 1;
-    setBusy(true);
-    setErr("");
-    try {
-      const next = await api.requestTaskReassessment(taskId, {});
-      if (taskIdRef.current === taskId && mutationGen.current === mutation) {
-        // Invalidate any GET that started before the POST response was applied.
-        requestGen.current += 1;
-        setPlan(next);
-      }
-    } catch (e) {
-      if (taskIdRef.current === taskId && mutationGen.current === mutation) setErr((e as Error).message);
-    } finally {
-      if (taskIdRef.current === taskId && mutationGen.current === mutation) setBusy(false);
-    }
-  };
+  const request = () => coordinator.request(taskId, () => api.requestTaskReassessment(taskId, {}));
 
   const hasPlan = plan != null && Boolean(plan.requested_at) && !plan.requested_at?.startsWith("0001-01-01");
 
