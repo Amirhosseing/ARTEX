@@ -71,7 +71,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	if in.Source != "user" {
+	if in.Source != "user" && !in.PreserveSource {
 		return upsertTaskCredential(context.Background(), d, taskID, in)
 	}
 	tx, err := d.Begin()
@@ -86,8 +86,14 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	if err := deleteCoverageEpochs(tx, taskID); err != nil {
-		return TaskCredential{}, err
+	// Source-preserving main-agent writes keep an existing operator row's
+	// source=user; reset persisted epochs whenever the resulting row is an
+	// operator credential. New agent-created rows and worker writes stay agent
+	// and leave the epochs alone.
+	if c.Source == "user" {
+		if err := deleteCoverageEpochs(tx, taskID); err != nil {
+			return TaskCredential{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return TaskCredential{}, err

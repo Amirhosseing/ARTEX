@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -68,6 +69,72 @@ func (d *DB) AddAgentToToolBindingWithSetting(agentKey string, keys []string, se
 		if _, err := tx.Exec(`UPDATE tools SET agents = agents || to_jsonb($1::text) WHERE key=$2 AND NOT (agents ? $1)`, agentKey, k); err != nil {
 			return err
 		}
+	}
+	value, err := sealSetting(settingKey, settingValue)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(insertSettings+"($1, $2)"+updateSettings, settingKey, value); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ToolSeedRow is one built-in tool row to seed with its code-defined defaults.
+type ToolSeedRow struct {
+	Key         string
+	Description string
+	Schema      json.RawMessage
+	Agents      json.RawMessage
+}
+
+// SeedToolsWithAgentBindingAndSetting seeds built-in tool rows and, while the
+// completion flag is unset, grants agentKey on each of them in the same
+// transaction as the flag. Coupling the insert/binding and flag means a failed
+// first startup rolls both back, so a later operator unbind cannot be undone by
+// a retry. Once the flag is set, missing rows are still inserted from code
+// defaults, but existing rows' bindings are left untouched.
+func (d *DB) SeedToolsWithAgentBindingAndSetting(seeds []ToolSeedRow, agentKey, settingKey, settingValue string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var flag string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, settingKey).Scan(&flag)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	done := err == nil && flag == settingValue
+	for _, s := range seeds {
+		schema := s.Schema
+		if len(schema) == 0 {
+			schema = json.RawMessage("{}")
+		}
+		agents := s.Agents
+		if len(agents) == 0 {
+			agents = json.RawMessage("[]")
+		}
+		if done {
+			if _, err := tx.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled)
+VALUES ($1, true, $2, $3, $4, true)
+ON CONFLICT (key) DO NOTHING`, s.Key, s.Description, schema, agents); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled)
+VALUES ($1, true, $2, $3, $4, true)
+ON CONFLICT (key) DO UPDATE
+SET agents = CASE WHEN tools.agents ? $5 THEN tools.agents ELSE tools.agents || to_jsonb($5::text) END`,
+			s.Key, s.Description, schema, agents, agentKey); err != nil {
+			return err
+		}
+	}
+	if done {
+		return tx.Commit()
 	}
 	value, err := sealSetting(settingKey, settingValue)
 	if err != nil {
