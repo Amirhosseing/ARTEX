@@ -23,6 +23,8 @@ import type {
   FindingTrafficBinding,
   IntentAsset,
   NotificationFilter,
+  ReassessmentItem,
+  ReassessmentPlan,
   ScopeRow,
   Task,
   TaskArchive,
@@ -248,6 +250,7 @@ const mockTaskArchives: MockTaskArchive[] = [];
 let nextMockTaskArchiveID = 1;
 const mockTaskAssetIDs = new Map(D.tasks.map((task, index) => [task.id, index + 1]));
 const mockTaskScopes = new Map<string, TaskScopeRow[]>();
+const mockTaskReassessments = new Map<string, ReassessmentPlan>();
 const mockDreamerSettings = new Map<string, { enabled: boolean; revision: string }>();
 type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "task_source_node_id">;
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
@@ -475,6 +478,101 @@ function mockTaskAssetID(taskID: string): number | undefined {
   const numeric = Number(taskID);
   if (Number.isInteger(numeric) && numeric > 0) return numeric;
   return mockTaskAssetIDs.get(taskID);
+}
+
+const MOCK_REASSESSMENT_LIMIT = 20;
+const MOCK_REASSESSMENT_MAX_LIMIT = 50;
+const MOCK_REASSESSMENT_REASON_MAX = 120;
+
+// Mirrors the backend's bounded reassessment selection in demo mode: a stable
+// plan per task derived from the task's linked subdomains/apps/endpoints, with a
+// smaller limit and the same default reason.
+function mockRequestReassessment(task: Task, b: Record<string, unknown>): ReassessmentPlan {
+  const reason = String(b.reason ?? "").trim() || "operator";
+  if ([...reason].length > MOCK_REASSESSMENT_REASON_MAX) {
+    throw new ApiError(`invalid reassessment request: reason too long (max ${MOCK_REASSESSMENT_REASON_MAX})`, 400);
+  }
+  const rawLimit = b.limit === undefined || b.limit === null ? 0 : Number(b.limit);
+  if (!Number.isFinite(rawLimit) || rawLimit < 0 || rawLimit > MOCK_REASSESSMENT_MAX_LIMIT) {
+    throw new ApiError(`limit must be between 1 and ${MOCK_REASSESSMENT_MAX_LIMIT}`, 400);
+  }
+  const limit = rawLimit <= 0 ? MOCK_REASSESSMENT_LIMIT : Math.min(Math.floor(rawLimit), MOCK_REASSESSMENT_MAX_LIMIT);
+  const taskID = mockTaskAssetID(task.id) ?? 0;
+  const previous = mockTaskReassessments.get(task.id);
+  const baseline = previous?.requested_at ? new Date(previous.requested_at) : new Date(task.created_at);
+  const baselineMs = Number.isNaN(baseline.getTime()) ? 0 : baseline.getTime();
+  const linked = mockAssets.filter((asset) => asset.task_ids.includes(taskID));
+  const eligible = linked.filter(
+    (asset) =>
+      (asset.type === "subdomain" || asset.type === "service" || asset.type === "endpoint" || asset.type === "app") &&
+      Boolean(asset.url || asset.domain || asset.app_name),
+  );
+  const isNew = (asset: Asset) => {
+    const seen = Date.parse(asset.last_seen);
+    return Number.isFinite(seen) && seen > baselineMs;
+  };
+  const newAssets = eligible.filter(isNew).length;
+  const surfaceOf = (asset: Asset) => {
+    let surface: string | undefined;
+    if (asset.type === "endpoint") surface = asset.url;
+    else if (asset.type === "subdomain") surface = asset.domain;
+    else if (asset.type === "app") surface = asset.url ?? asset.app_name;
+    else surface = asset.service_name ?? asset.ip ?? asset.domain ?? asset.url;
+    return surface ?? "";
+  };
+  const isImportant = (asset: Asset) =>
+    asset.type === "endpoint" &&
+    (String(asset.method ?? "GET").toUpperCase() !== "GET" ||
+      Boolean(asset.params?.length) ||
+      /\/(admin|login|auth|api|upload|search|orders)/i.test(String(asset.url ?? "")));
+  const candidates: Array<{ item: ReassessmentItem; score: number; isNew: boolean }> = [];
+  let importantEndpoints = 0;
+  for (const asset of eligible) {
+    const surface = surfaceOf(asset);
+    if (!surface) continue;
+    const fresh = isNew(asset);
+    const important = isImportant(asset);
+    if (!fresh && !important) continue;
+    if (important && !fresh) importantEndpoints++;
+    const score = (fresh ? 50 : 0) + (important ? 35 : 10) + (asset.type === "endpoint" ? 5 : 0);
+    candidates.push({
+      item: {
+        asset_id: asset.id,
+        type: asset.type,
+        surface,
+        url: asset.url,
+        domain: asset.domain,
+        action: "target_asset",
+        new: fresh || undefined,
+        reason: fresh ? "new asset" : "important endpoint",
+        priority: score,
+      },
+      score,
+      isNew: fresh,
+    });
+  }
+  candidates.sort(
+    (a, b) =>
+      b.score - a.score ||
+      Number(Boolean(b.isNew)) - Number(Boolean(a.isNew)) ||
+      a.item.surface.localeCompare(b.item.surface) ||
+      (a.item.asset_id ?? 0) - (b.item.asset_id ?? 0),
+  );
+  const selected = candidates.slice(0, limit);
+  const requestedAt = new Date().toISOString();
+  return {
+    task_id: taskID,
+    requested_at: requestedAt,
+    baseline_at: baseline.toISOString(),
+    mode: task.task_mode ?? "goal",
+    reason,
+    new_assets: newAssets,
+    important_endpoints: importantEndpoints,
+    reopened: 0,
+    candidates: candidates.length,
+    omitted: candidates.length - selected.length,
+    items: selected.map((candidate) => candidate.item),
+  };
 }
 
 function mockAssetCounts(taskID?: string | null): Record<string, number> {
@@ -1426,6 +1524,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const index = mockTasks.findIndex((item) => item.id === id);
     if (index >= 0) mockTasks.splice(index, 1);
     mockTaskAssetIDs.delete(id);
+    mockTaskReassessments.delete(id);
     deleteMockTaskAssetSources(id);
     if (numericTaskID !== undefined) {
       for (const asset of mockAssets) asset.task_ids = asset.task_ids.filter((taskID) => taskID !== numericTaskID);
@@ -1610,6 +1709,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "tasks" && seg[2] === "dreamer" && seg[3] === "candidates" && m === "GET")
     return { items: [], next_before: "" };
+
+  // Target reassessment (latest plan persisted per task in memory).
+  if (seg[0] === "tasks" && seg[2] === "reassessment" && seg.length === 3) {
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    if (!task) throw new Error("task not found");
+    if (m === "GET") {
+      return structuredClone(mockTaskReassessments.get(seg[1]) ?? { task_id: mockTaskAssetID(seg[1]) ?? 0, items: [] });
+    }
+    if (m === "POST") {
+      const plan = mockRequestReassessment(task, b);
+      mockTaskReassessments.set(seg[1], plan);
+      return structuredClone(plan);
+    }
+  }
+
   if (seg[0] === "tasks" && seg[2] === "coverage-graph") return D.coverageGraph;
   if (seg[0] === "tasks" && seg[2] === "asset-refs") return D.assetRefsFor(Number(q.get("asset_id") ?? 0));
 

@@ -158,7 +158,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
   if (method === "POST") {
     return (
-      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/(?:control|goals|reassessment)$/.test(path) ||
       /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
       /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
     );
