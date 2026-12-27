@@ -30,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/redact"
 	"golang.org/x/text/unicode/norm"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
@@ -1556,7 +1557,8 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	}
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
-	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)
+	redacted := redact.ToolInput(toolName, input)
+	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, redacted, status, dec.Message, audit)
 	if err == nil {
 		i.bindResult(ctx, id, audit)
 	}
@@ -1581,7 +1583,8 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	taskEmit := taskEmitFromCtx(ctx)
 
 	audit := auditFor(ctx, dec, input, "pending")
-	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
+	redacted := redact.ToolInput(toolName, input)
+	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, redacted, dec.Message, audit)
 	if err != nil {
 		return false
 	}
@@ -1599,7 +1602,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	detail, _ := json.Marshal(map[string]any{
 		"pending_id": pendingID,
 		"tool":       toolName,
-		"input":      json.RawMessage(input),
+		"input":      json.RawMessage(redacted),
 	})
 	activity := db.Activity{
 		Kind:    "intercept_request",

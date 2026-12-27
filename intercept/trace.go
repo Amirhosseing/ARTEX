@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/redact"
 )
 
 const (
@@ -74,6 +75,7 @@ func (t *Trace) Append(e db.InterceptContextEntry) {
 }
 
 func (t *Trace) Start(id, tool string, input []byte) {
+	input = redact.ToolInput(tool, input)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.calls[id] = &tracedCall{key: tool + ":" + digestInput(input), audit: db.InterceptAudit{
@@ -159,7 +161,14 @@ func auditFor(ctx context.Context, dec Decision, input []byte, status string) *d
 	}
 	a.InitialAction, a.InitialReason = dec.Action, dec.Message
 	a.ModelFallback = dec.ModelFallback
-	a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
+	if len(dec.ModelInput) > 0 {
+		// The review input can carry credential tool arguments; never persist
+		// them in clear even though the judge saw the real values.
+		a.ModelInput = json.RawMessage(redact.JSONSecretFields(string(dec.ModelInput)))
+		a.ModelInputDigest = dec.ModelInputDigest
+	} else {
+		a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
+	}
 	a.RuleName, a.ConfigDigest, a.ProfileID = dec.RuleName, dec.ConfigDigest, dec.ProfileID
 	a.JudgeAnswers = dec.JudgeAnswers
 	a.HumanOnly = dec.HumanOnly

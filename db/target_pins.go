@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // TargetScopeRef names what a target pin or a target approval request is bound
@@ -288,6 +290,7 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 	if err := r.Scope.check(); err != nil {
 		return 0, false, err
 	}
+	r.ToolInput = redact.ToolInput(r.ToolName, r.ToolInput)
 	var ruleID *int64
 	if r.RuleID != 0 {
 		ruleID = &r.RuleID
@@ -626,6 +629,7 @@ func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	if err := r.Scope.check(); err != nil {
 		return 0, err
 	}
+	r.ToolInput = redact.ToolInput(r.ToolName, r.ToolInput)
 	taskID, convID := r.Scope.pendingScope()
 	var id int64
 	err := d.QueryRow(`

@@ -39,10 +39,12 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
 		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)
 	}
-	// The human-facing agent can inspect and update saved task credentials.
+	// Task credential tools stay off the human-facing mainagent by default: a
+	// mainagent call would put plaintext passwords in persistent activity traces.
+	// They remain bindable through the tool catalog for an explicit opt-in.
 	for _, key := range []string{"save_task_credential", "list_task_credentials"} {
-		if ts, ok := byKey[key]; !ok || !slices.Contains(ts.Agents, "mainagent") {
-			t.Errorf("%s not seeded for mainagent: %v", key, ts.Agents)
+		if ts, ok := byKey[key]; !ok || slices.Contains(ts.Agents, "mainagent") {
+			t.Errorf("%s must not be seeded for mainagent by default: %v", key, ts.Agents)
 		}
 	}
 	// SDK generic tools (incl. sleep, now part of DefaultTools) are deliberately NOT

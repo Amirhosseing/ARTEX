@@ -397,25 +397,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.
-	var taskCredentialSeeds []db.ToolSeedRow
 	for _, s := range agent.BuiltinToolSeeds() {
 		schema, _ := json.Marshal(s.Schema)
 		agents, _ := json.Marshal(s.Agents)
-		// Couple the fresh-install mainagent grant with its completion flag so a
-		// failed first startup cannot leave the grant unrecorded and later restore
-		// a binding an operator deliberately removed.
-		if s.Key == "save_task_credential" || s.Key == "list_task_credentials" {
-			taskCredentialSeeds = append(taskCredentialSeeds, db.ToolSeedRow{
-				Key: s.Key, Description: s.Desc, Schema: schema, Agents: agents,
-			})
-			continue
-		}
 		if err := pg.SeedTool(s.Key, s.Desc, schema, agents); err != nil {
 			log.Printf("[tools] seed %s failed: %v", s.Key, err)
 		}
-	}
-	if err := pg.SeedToolsWithAgentBindingAndSetting(taskCredentialSeeds, "mainagent", "task_credential_mainagent_binding_v1", "true"); err != nil {
-		log.Printf("[tools] seed task credential tools failed: %v", err)
 	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.
 	// Default binding = worker (preserves prior behavior). Their runtime availability

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // ConvTokenSummary is one conversation's token total (sum of its kind='result'
@@ -307,6 +309,10 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 // execution step) and returns its id. Mirrors ExplorationStore.AppendActivity but
 // keyed by conversation_id. Reuses the Activity struct (NodeID is ignored here).
 func (d *DB) AppendConvActivity(convID int64, a Activity) (int64, error) {
+	if a.Kind == "tool_use" || a.Kind == "tool_result" {
+		a.Detail = redact.ToolOutput(a.Tool, a.Detail)
+		a.Summary = redact.ToolOutput(a.Tool, a.Summary)
+	}
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO conversation_activities(conversation_id, worker, kind, tool, tool_use_id, is_error, summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)

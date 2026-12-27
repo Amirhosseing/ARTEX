@@ -207,7 +207,23 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// C2: this session is fresh each turn; re-unlock skill-gated MCPs from prior
 	// Skill() calls in the reloaded history so revealed tools stay callable.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	ctx = withTaskCredentialSecretsLoader(ctx, func() []string {
+		if tsx.ts == nil || taskID <= 0 {
+			return nil
+		}
+		list, err := tsx.ts.TaskCredentials(taskID)
+		if err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(list))
+		for _, c := range list {
+			if c.Password != "" {
+				out = append(out, c.Password)
+			}
+		}
+		return out
+	})
+	text, _, err := captureRunSessionScoped(ctx, s, m.tx, opts.SessionID, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = "mainagent"
 			emit(r)
